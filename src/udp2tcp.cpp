@@ -52,7 +52,15 @@ auto udp2tcp::to_string(bool verbose) -> std::string {
 
 auto udp2tcp::do_connect() -> void {
 	try {
-		m_socket_tcp_dest.async_connect(m_ep_tcp_dest_cache = m_ep_tcp_dest_provider.tcp_dest_ep(),
+		m_ep_tcp_dest_cache = m_ep_tcp_dest_provider.tcp_dest_ep();
+		// Ensure the socket is in a clean state before connecting
+		if (m_socket_tcp_dest.is_open()) {
+			m_socket_tcp_dest.close();
+		}
+		// Open the socket with the correct protocol family
+		m_socket_tcp_dest.open(m_ep_tcp_dest_cache.protocol());
+		LOG(debug) << "connect: Connecting to " << utils::to_string(m_ep_tcp_dest_cache);
+		m_socket_tcp_dest.async_connect(m_ep_tcp_dest_cache,
 		                                [this](const auto & ec) { do_connect_handler(ec); });
 	} catch (const std::exception & e) {
 		LOG(error) << "connect: Get destination TCP endpoint: " << e.what();
@@ -92,22 +100,49 @@ auto udp2tcp::do_connect_handler(const boost::system::error_code & ec) -> void {
 				req.set(key, value);
 		}));
 		LOG(debug) << "connect: Handshake: peer=" << utils::to_string(m_ep_tcp_dest_cache);
-		// Perform WebSocket handshake. In order to override the hard-coded "Host"
+		// Perform WebSocket handshake asynchronously. In order to override the hard-coded "Host"
 		// header, user needs to provide the "Host" header via ws_headers() method.
-		m_ws.handshake("example.com", "/");
+		m_ws.async_handshake("example.com", "/",
+		                     [this](const auto & ec) { do_ws_handshake_handler(ec); });
+		return;
 	}
 #endif
 
-	// Send UDP packet which was waiting for TCP connection
-	do_send_buffer();
-
-	// Handle next UDP packet
-	do_send();
 	// Start handling application-level keep-alive
 	do_app_keep_alive_init();
 	// Start handling TCP packets
 	do_recv_init();
+
+	// Send UDP packet which was waiting for TCP connection
+	// Next UDP packet will be received after this send completes
+	m_tcp_send_in_progress = true;
+	do_send_buffer();
 }
+
+#if ENABLE_WEBSOCKET
+auto udp2tcp::do_ws_handshake_handler(const boost::system::error_code & ec) -> void {
+	if (ec) {
+		LOG(error) << "ws-handshake [" << utils::to_string(m_ep_tcp_dest_cache)
+		           << "]: " << ec.message();
+		m_socket_tcp_dest.close();
+		// Handle next UDP packet - will trigger reconnect
+	do_send();
+		return;
+	}
+
+	LOG(debug) << "ws-handshake: Completed: peer=" << utils::to_string(m_ep_tcp_dest_cache);
+
+	// Start handling application-level keep-alive
+	do_app_keep_alive_init();
+	// Start handling TCP packets
+	do_recv_init();
+
+	// Send UDP packet which was waiting for TCP connection
+	// Next UDP packet will be received after this send completes
+	m_tcp_send_in_progress = true;
+	do_send_buffer();
+}
+#endif
 
 auto udp2tcp::do_app_keep_alive_init() -> void {
 	do_app_keep_alive(true);
@@ -137,17 +172,54 @@ auto udp2tcp::do_app_keep_alive_handler(const boost::system::error_code & ec) ->
 		return;
 	}
 
+	if (!m_socket_tcp_dest.is_open())
+		return;
+
+	// Don't send keepalive if a data send is in progress (shared buffer)
+	if (m_tcp_send_in_progress) {
+		// Reschedule keepalive
+		do_app_keep_alive_init();
+		return;
+	}
+
 	LOG(debug) << "app-keepalive [" << to_string() << "]: Sending keep-alive packet";
 
-	// Send a control packet
-	utils::ip::udp::header header(m_ep_udp_sender.port(), m_ep_udp_acc.port(), 0);
-	m_socket_tcp_dest.send(asio::buffer(&header, sizeof(header)));
+	// Send a control packet asynchronously
+	m_tcp_send_in_progress = true;
+	m_tcp_send_header = utils::ip::udp::header(m_ep_udp_sender.port(), m_ep_udp_acc.port(), 0);
+	asio::async_write(m_socket_tcp_dest, asio::buffer(&m_tcp_send_header, sizeof(m_tcp_send_header)),
+	                  [this](const auto & ec, size_t length) { do_keepalive_send_handler(ec, length); });
+}
+
+auto udp2tcp::do_keepalive_send_handler(const boost::system::error_code & ec, size_t length) -> void {
+	m_tcp_send_in_progress = false;
+
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "keepalive-send [" << to_string() << "]: " << ec.message();
+		// Connection failed - close socket so next UDP packet triggers reconnect
+		m_app_keep_alive_timer.cancel();
+		m_socket_tcp_dest.close();
+		// Resume UDP receiving
+		do_send();
+		return;
+	}
+
+	LOG(trace) << "keepalive-send [" << to_string() << "]: len=" << length;
 
 	// Initialize next keep-alive timer
 	do_app_keep_alive_init();
+
+	// Resume UDP receiving (in case it was waiting)
+	do_send();
 }
 
 auto udp2tcp::do_send() -> void {
+	// Prevent overlapping receives
+	if (m_udp_recv_in_progress)
+		return;
+	m_udp_recv_in_progress = true;
 	m_socket_udp_acc.async_receive_from(
 	    asio::buffer(m_buffer_send), m_ep_udp_sender,
 	    [this](const auto & ec, size_t length) { do_send_handler(ec, length); });
@@ -157,23 +229,45 @@ auto udp2tcp::do_send_buffer() -> void {
 	LOG(trace) << "send [" << to_string(true) << "]: len=" << m_buffer_send_length;
 	switch (m_transport) {
 	case utils::transport::raw: {
-		// Send payload with attached UDP header
-		utils::ip::udp::header header(m_ep_udp_sender.port(), m_ep_udp_acc.port(),
+		// Send payload with attached UDP header asynchronously
+		m_tcp_send_header = utils::ip::udp::header(m_ep_udp_sender.port(), m_ep_udp_acc.port(),
 		                              static_cast<uint16_t>(m_buffer_send_length));
-		const std::array<asio::const_buffer, 2> iovec{ asio::buffer(&header, sizeof(header)),
+		const std::array<asio::const_buffer, 2> iovec{ asio::buffer(&m_tcp_send_header, sizeof(m_tcp_send_header)),
 			                                           asio::buffer(m_buffer_send,
 			                                                        m_buffer_send_length) };
-		m_socket_tcp_dest.send(iovec);
+		asio::async_write(m_socket_tcp_dest, iovec,
+		                  [this](const auto & ec, size_t length) { do_send_buffer_handler(ec, length); });
 	} break;
 #if ENABLE_WEBSOCKET
 	case utils::transport::websocket:
-		m_ws.write(asio::buffer(m_buffer_send, m_buffer_send_length));
+		m_ws.async_write(asio::buffer(m_buffer_send, m_buffer_send_length),
+		                 [this](const auto & ec, size_t length) { do_send_buffer_handler(ec, length); });
 		break;
 #endif
 	}
 }
 
+auto udp2tcp::do_send_buffer_handler(const boost::system::error_code & ec, size_t length) -> void {
+	m_tcp_send_in_progress = false;
+
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "send-buffer [" << to_string() << "]: " << ec.message();
+		// Connection failed - close socket so next UDP packet triggers reconnect
+		m_app_keep_alive_timer.cancel();
+		m_socket_tcp_dest.close();
+	} else {
+		LOG(trace) << "send-buffer [" << to_string() << "]: sent " << length << " bytes";
+		do_app_keep_alive();
+	}
+
+	// Handle next UDP packet
+	do_send();
+}
+
 auto udp2tcp::do_send_handler(const boost::system::error_code & ec, size_t length) -> void {
+	m_udp_recv_in_progress = false;
 
 	if (ec) {
 		LOG(error) << "send [" << to_string() << "]: " << ec.message();
@@ -190,11 +284,9 @@ auto udp2tcp::do_send_handler(const boost::system::error_code & ec, size_t lengt
 		return;
 	}
 
+	// Start async send - next UDP packet will be received after send completes
+	m_tcp_send_in_progress = true;
 	do_send_buffer();
-	do_app_keep_alive();
-
-	// Handle next UDP packet
-	do_send();
 }
 
 auto udp2tcp::do_recv_init() -> void {
@@ -228,7 +320,10 @@ auto udp2tcp::do_recv_handler(const boost::system::error_code & ec, size_t lengt
 			           << utils::to_string(m_ep_tcp_dest_cache);
 			m_ep_tcp_dest_cache = asio::ip::tcp::endpoint();
 			m_app_keep_alive_timer.cancel();
+			m_tcp_send_in_progress = false;
 			m_socket_tcp_dest.close();
+			// Ensure UDP receiver continues - next packet will trigger reconnect
+			do_send();
 			return;
 		}
 		LOG(error) << "recv [" << to_string() << "]: " << ec.message();
@@ -260,7 +355,27 @@ auto udp2tcp::do_recv_handler(const boost::system::error_code & ec, size_t lengt
 	}
 
 	if (m_ep_udp_sender.port() != 0) {
-		m_socket_udp_acc.send_to(m_buffer_recv.data(), m_ep_udp_sender);
+		// Copy data to persistent buffer for async send
+		auto data = m_buffer_recv.data();
+		m_buffer_udp_send_length = asio::buffer_size(data);
+		asio::buffer_copy(asio::buffer(m_buffer_udp_send), data);
+		m_socket_udp_acc.async_send_to(
+		    asio::buffer(m_buffer_udp_send, m_buffer_udp_send_length), m_ep_udp_sender,
+		    [this](const auto & ec, size_t length) { do_udp_send_handler(ec, length); });
+		return;
+	}
+
+	// Handle next TCP packet
+	do_recv_init();
+}
+
+auto udp2tcp::do_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "udp-send [" << utils::to_string(m_ep_udp_sender) << "]: " << ec.message();
+	} else {
+		LOG(trace) << "udp-send [" << utils::to_string(m_ep_udp_sender) << "]: len=" << length;
 		do_app_keep_alive();
 	}
 
@@ -285,7 +400,11 @@ auto udp2tcp::do_ws_recv_handler(const boost::system::error_code & ec, size_t le
 			LOG(debug) << "recv: Connection closed: peer="
 			           << utils::to_string(m_ep_tcp_dest_cache);
 			m_ep_tcp_dest_cache = asio::ip::tcp::endpoint();
+			m_app_keep_alive_timer.cancel();
+			m_tcp_send_in_progress = false;
 			m_socket_tcp_dest.close();
+			// Ensure UDP receiver continues - next packet will trigger reconnect
+			do_send();
 			return;
 		}
 		LOG(error) << "recv [" << to_string() << "]: " << ec.message();
@@ -296,8 +415,29 @@ auto udp2tcp::do_ws_recv_handler(const boost::system::error_code & ec, size_t le
 
 	LOG(trace) << "recv [" << to_string(true) << "]: len=" << length;
 
-	if (m_ep_udp_sender.port() != 0)
-		m_socket_udp_acc.send_to(m_ws_buffer_recv.data(), m_ep_udp_sender);
+	if (m_ep_udp_sender.port() != 0) {
+		// Copy data to persistent buffer for async send
+		auto data = m_ws_buffer_recv.data();
+		m_buffer_udp_send_length = asio::buffer_size(data);
+		asio::buffer_copy(asio::buffer(m_buffer_udp_send), data);
+		m_socket_udp_acc.async_send_to(
+		    asio::buffer(m_buffer_udp_send, m_buffer_udp_send_length), m_ep_udp_sender,
+		    [this](const auto & ec, size_t length) { do_ws_udp_send_handler(ec, length); });
+		return;
+	}
+
+	// Handle next TCP packet
+	do_ws_recv();
+}
+
+auto udp2tcp::do_ws_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "udp-send [" << utils::to_string(m_ep_udp_sender) << "]: " << ec.message();
+	} else {
+		LOG(trace) << "udp-send [" << utils::to_string(m_ep_udp_sender) << "]: len=" << length;
+	}
 
 	// Handle next TCP packet
 	do_ws_recv();

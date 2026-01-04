@@ -1,0 +1,310 @@
+# wg-tcp-tunnel - Docker Compose for Stress Testing
+# SPDX-FileCopyrightText: 2023-2025 Arkadiusz Bokowy and contributors
+# SPDX-License-Identifier: MIT
+
+# This compose file extends the base configuration with stress testing capabilities.
+# It includes both raw TCP and WebSocket server/client configurations.
+#
+# Usage:
+#   # Run stress tests with raw TCP
+#   docker-compose -f docker-compose.stress.yml up stress-tester
+#
+#   # Run WebSocket stress tests
+#   docker-compose -f docker-compose.stress.yml --profile websocket up
+#
+#   # Run all services
+#   docker-compose -f docker-compose.stress.yml --profile all up
+
+services:
+  # ============================================================
+  # Raw TCP Transport Services
+  # ============================================================
+  
+  server-tcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: wg-tcp-tunnel-server-tcp
+    ports:
+      - "51820:51820"      # TCP port for incoming connections
+      - "51820:51820/udp"  # UDP port for WireGuard/test server
+    environment:
+      - TCP_PORT=51820
+      - UDP_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=true
+      - TCP_KEEP_ALIVE=120
+    networks:
+      - stress-network
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "51820"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN  # For traffic control (tc) during network tests
+  
+  client-tcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-client-tcp
+    ports:
+      - "51822:51822/udp"  # UDP port for stress test client
+    environment:
+      - UDP_PORT=51822
+      - SERVER_HOST=server-tcp
+      - SERVER_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=false  # Disable test client for stress tests (stress tester will send packets)
+      - TCP_KEEP_ALIVE=120
+      - WEBSOCKET=false
+    networks:
+      - stress-network
+    depends_on:
+      server-tcp:
+        condition: service_healthy
+    restart: unless-stopped
+  
+  # ============================================================
+  # WebSocket Transport Services
+  # ============================================================
+  
+  server-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: wg-tcp-tunnel-server-ws
+    ports:
+      - "51821:51820"      # WebSocket TCP port (mapped to different host port)
+      - "51821:51820/udp"
+    environment:
+      - TCP_PORT=51820
+      - UDP_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=true
+      - TCP_KEEP_ALIVE=120
+      - WEBSOCKET=true
+    networks:
+      - stress-network
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "51820"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    profiles:
+      - websocket
+      - all
+  
+  client-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-client-ws
+    ports:
+      - "51823:51822/udp"  # WebSocket client UDP port
+    environment:
+      - UDP_PORT=51822
+      - SERVER_HOST=server-ws
+      - SERVER_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=true
+      - TCP_KEEP_ALIVE=120
+      - WEBSOCKET=true
+    networks:
+      - stress-network
+    depends_on:
+      server-ws:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - websocket
+      - all
+  
+  # ============================================================
+  # Stress Test Runner
+  # ============================================================
+  
+  stress-tester:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-stress-tester
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+    environment:
+      - HOST=client-tcp
+      - UDP_PORT=51822
+      - WS_HOST=client-ws
+      - WS_PORT=51822
+      - RESULTS_DIR=/results
+      - SERVER_CONTAINER=wg-tcp-tunnel-server-tcp
+      - CLIENT_CONTAINER=wg-tcp-tunnel-client-tcp
+      - MODE=all
+      - QUICK=true
+    networks:
+      - stress-network
+    depends_on:
+      - client-tcp
+    command: >
+      bash -c "
+        echo 'Waiting for services to be ready...' &&
+        sleep 5 &&
+        echo 'Starting stress tests...' &&
+        mkdir -p /results &&
+        cd /tests &&
+        python3 stress-udp-client.py client-tcp 51822 --rate 100 --duration 30 --json /results/quick_test.json &&
+        echo 'Quick test completed!'
+      "
+    profiles:
+      - stress
+  
+  # Full stress test runner
+  stress-tester-full:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-stress-full
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+    environment:
+      - HOST=client-tcp
+      - UDP_PORT=51822
+      - WS_HOST=client-ws
+      - WS_PORT=51822
+      - RESULTS_DIR=/results
+      - SERVER_CONTAINER=wg-tcp-tunnel-server-tcp
+      - CLIENT_CONTAINER=wg-tcp-tunnel-client-tcp
+      - MODE=all
+      - QUICK=false
+    networks:
+      - stress-network
+    depends_on:
+      - client-tcp
+    command:
+      - bash
+      - -c
+      - |
+        echo 'Waiting for services to be ready...'
+        # Wait for client container to start (UDP is connectionless, so we wait a fixed time)
+        # The client container should be ready after depends_on, but give it extra time
+        sleep 15
+        # Verify hostname resolution works
+        if ! getent hosts client-tcp >/dev/null 2>&1; then
+          echo 'ERROR: Cannot resolve client-tcp hostname'
+          exit 1
+        fi
+        echo 'Services ready! Starting full stress test suite...'
+        mkdir -p /results
+        cd /tests
+        # Set RESULTS_DIR to use the writable /results volume instead of /tests/stress-results
+        # Scripts in read-only volume can be executed with bash even without +x permission
+        export RESULTS_DIR=/results
+        bash stress-test-all.sh --host client-tcp --port 51822 --ws-port 51822
+    profiles:
+      - stress-full
+
+  # ============================================================
+  # WebSocket Stress Tester
+  # ============================================================
+  
+  stress-tester-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-stress-ws
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+    environment:
+      - HOST=server-ws
+      - PORT=51820
+      - RESULTS_DIR=/results
+    networks:
+      - stress-network
+    depends_on:
+      server-ws:
+        condition: service_healthy
+    command: >
+      bash -c "
+        echo 'Waiting for WebSocket server...' &&
+        until nc -z server-ws 51820 2>/dev/null; do
+          echo '  Waiting for server-ws:51820...' &&
+          sleep 2
+        done &&
+        echo 'WebSocket server ready!' &&
+        echo 'Starting WebSocket stress tests...' &&
+        echo '' &&
+        mkdir -p /results &&
+        cd /tests &&
+        python3 -u stress-websocket-test.py server-ws 51820 --all --json /results/websocket_test.json
+      "
+    profiles:
+      - websocket
+      - stress-ws
+  
+  # Quick WebSocket Test (just handshakes)
+  stress-tester-ws-quick:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-stress-ws-quick
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+    environment:
+      - HOST=server-ws
+      - PORT=51820
+      - RESULTS_DIR=/results
+    networks:
+      - stress-network
+    depends_on:
+      server-ws:
+        condition: service_healthy
+    command:
+      - bash
+      - -c
+      - |
+        echo 'Waiting for WebSocket server...'
+        for i in {1..30}; do
+          if nc -z server-ws 51820 2>/dev/null; then
+            echo 'WebSocket server ready!'
+            break
+          fi
+          echo '  Waiting for server-ws:51820...'
+          sleep 2
+          if [ "$$i" -eq 30 ]; then
+            echo 'ERROR: WebSocket server did not become ready in time'
+            exit 1
+          fi
+        done
+        echo 'Running quick WebSocket test (handshakes, frames, ping/pong)...'
+        echo ''
+        mkdir -p /results
+        cd /tests
+        python3 -u stress-websocket-test.py server-ws 51820 --handshake 10 --frames 50 --ping 10 --verbose --json /results/websocket_quick.json
+        echo ''
+        echo 'Quick test completed!'
+        echo 'Results saved to /results/websocket_quick.json'
+    profiles:
+      - websocket
+      - stress-ws-quick
+
+networks:
+  stress-network:
+    driver: bridge
+
+volumes:
+  stress-results:
+    driver: local
+

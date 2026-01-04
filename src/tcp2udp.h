@@ -74,12 +74,20 @@ private:
 			auto do_send(size_t rlen, bool ctrl = false) -> void;
 			auto do_send_handler(const boost::system::error_code & ec, size_t length, bool ctrl)
 			    -> void;
+			auto do_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 			auto do_recv() -> void;
 			auto do_recv_handler(const boost::system::error_code & ec, size_t length) -> void;
+			auto do_tcp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 			asio::streambuf m_buffer_send;
 			std::array<char, 4096> m_buffer_recv;
+			// Buffer for async UDP send (must persist during async op)
+			std::array<char, 4096> m_buffer_udp_send;
+			size_t m_buffer_udp_send_length = 0;
+			// Header buffer for async TCP send (must persist during async op)
+			utils::ip::udp::header m_tcp_send_header{ 0, 0, 0 };
+			size_t m_tcp_recv_length = 0;
 			bool m_initialized = false;
 		};
 
@@ -98,14 +106,20 @@ private:
 
 			auto do_send() -> void;
 			auto do_send_handler(const boost::system::error_code & ec, size_t length) -> void;
+			auto do_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 			auto do_recv() -> void;
 			auto do_recv_handler(const boost::system::error_code & ec, size_t length) -> void;
+			auto do_ws_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 			ws::stream<asio::ip::tcp::socket &> m_ws;
 			utils::http::headers & m_ws_headers;
 			beast::flat_buffer m_buffer_send;
 			std::array<char, 4096> m_buffer_recv;
+			// Buffer for async UDP send (must persist during async op)
+			std::array<char, 4096> m_buffer_udp_send;
+			size_t m_buffer_udp_send_length = 0;
+			size_t m_ws_recv_length = 0;
 		};
 #endif
 	};

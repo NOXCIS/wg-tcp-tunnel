@@ -53,6 +53,9 @@ private:
 
 	auto do_connect() -> void;
 	auto do_connect_handler(const boost::system::error_code & ec) -> void;
+#if ENABLE_WEBSOCKET
+	auto do_ws_handshake_handler(const boost::system::error_code & ec) -> void;
+#endif
 
 	auto do_app_keep_alive_init() -> void;
 	auto do_app_keep_alive(bool init = false) -> void;
@@ -60,15 +63,19 @@ private:
 
 	auto do_send() -> void;
 	auto do_send_buffer() -> void;
+	auto do_send_buffer_handler(const boost::system::error_code & ec, size_t length) -> void;
 	auto do_send_handler(const boost::system::error_code & ec, size_t length) -> void;
+	auto do_keepalive_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 	auto do_recv_init() -> void;
 	auto do_recv(size_t rlen, bool ctrl = false) -> void;
 	auto do_recv_handler(const boost::system::error_code & ec, size_t length, bool ctrl) -> void;
+	auto do_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 #if ENABLE_WEBSOCKET
 	auto do_ws_recv() -> void;
 	auto do_ws_recv_handler(const boost::system::error_code & ec, size_t length) -> void;
+	auto do_ws_udp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 #endif
 
 	asio::ip::udp::endpoint m_ep_udp_acc;
@@ -89,6 +96,15 @@ private:
 	std::array<char, 4096> m_buffer_send;
 	size_t m_buffer_send_length;
 	asio::streambuf m_buffer_recv;
+	// Buffer for async UDP response send (must persist during async op)
+	std::array<char, 4096> m_buffer_udp_send;
+	size_t m_buffer_udp_send_length = 0;
+	// Header buffer for async TCP send operations (must persist during async op)
+	utils::ip::udp::header m_tcp_send_header{ 0, 0, 0 };
+	// Flag to indicate if a TCP send is in progress (prevent overlapping sends)
+	bool m_tcp_send_in_progress = false;
+	// Flag to indicate if a UDP receive is in progress (prevent overlapping receives)
+	bool m_udp_recv_in_progress = false;
 #if ENABLE_WEBSOCKET
 	ws::stream<asio::ip::tcp::socket &> m_ws{ m_socket_tcp_dest };
 	beast::flat_buffer m_ws_buffer_recv;

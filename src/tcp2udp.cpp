@@ -132,7 +132,26 @@ auto tcp2udp::tcp::session_raw::do_send_handler(const boost::system::error_code 
 		do_recv();
 	}
 
-	m_socket_udp_dest.send(m_buffer_send.data());
+	// Copy data to persistent buffer for async send
+	auto data = m_buffer_send.data();
+	m_buffer_udp_send_length = asio::buffer_size(data);
+	asio::buffer_copy(asio::buffer(m_buffer_udp_send), data);
+	m_socket_udp_dest.async_send(
+	    asio::buffer(m_buffer_udp_send, m_buffer_udp_send_length),
+	    [self = shared_from_this()](const auto & ec, size_t length) {
+		    self->do_udp_send_handler(ec, length);
+	    });
+}
+
+auto tcp2udp::tcp::session_raw::do_udp_send_handler(const boost::system::error_code & ec,
+                                                    size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "session-raw::udp-send [" << to_string() << "]: " << ec.message();
+	} else {
+		LOG(trace) << "session-raw::udp-send [" << to_string() << "]: len=" << length;
+	}
 
 	// Handle next TCP packet
 	do_send_init();
@@ -158,13 +177,31 @@ auto tcp2udp::tcp::session_raw::do_recv_handler(const boost::system::error_code 
 	}
 
 	LOG(trace) << "session-raw::recv [" << to_string(true) << "]: len=" << length;
-	// Send payload with attached UDP header
-	utils::ip::udp::header header(m_socket_udp_dest.remote_endpoint().port(),
+	// Send payload with attached UDP header asynchronously
+	m_tcp_recv_length = length;
+	m_tcp_send_header = utils::ip::udp::header(m_socket_udp_dest.remote_endpoint().port(),
 	                              m_socket_udp_dest.local_endpoint().port(),
 	                              static_cast<uint16_t>(length));
-	const std::array<asio::const_buffer, 2> iovec{ asio::buffer(&header, sizeof(header)),
-		                                           asio::buffer(m_buffer_recv, length) };
-	m_socket.send(iovec);
+	const std::array<asio::const_buffer, 2> iovec{ asio::buffer(&m_tcp_send_header, sizeof(m_tcp_send_header)),
+		                                           asio::buffer(m_buffer_recv, m_tcp_recv_length) };
+	asio::async_write(m_socket, iovec,
+	                  [self = shared_from_this()](const auto & ec, size_t length) {
+		                  self->do_tcp_send_handler(ec, length);
+	                  });
+}
+
+auto tcp2udp::tcp::session_raw::do_tcp_send_handler(const boost::system::error_code & ec,
+                                                    size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "session-raw::tcp-send [" << to_string() << "]: " << ec.message();
+		// Connection failed - cancel UDP receiver
+		m_socket_udp_dest.cancel();
+		return;
+	}
+
+	LOG(trace) << "session-raw::tcp-send [" << to_string() << "]: len=" << length;
 
 	// Handle next UDP packet
 	do_recv();
@@ -233,11 +270,27 @@ auto tcp2udp::tcp::session_ws::do_send_handler(const boost::system::error_code &
 		return;
 	}
 
-	try {
 		LOG(trace) << "session-ws::send [" << to_string(true) << "]: len=" << length;
-		m_socket_udp_dest.send(m_buffer_send.data());
-	} catch (const std::exception & e) {
-		LOG(error) << "session-ws::send [" << to_string() << "]: " << e.what();
+
+	// Copy data to persistent buffer for async send
+	auto data = m_buffer_send.data();
+	m_buffer_udp_send_length = asio::buffer_size(data);
+	asio::buffer_copy(asio::buffer(m_buffer_udp_send), data);
+	m_socket_udp_dest.async_send(
+	    asio::buffer(m_buffer_udp_send, m_buffer_udp_send_length),
+	    [self = shared_from_this()](const auto & ec, size_t length) {
+		    self->do_udp_send_handler(ec, length);
+	    });
+}
+
+auto tcp2udp::tcp::session_ws::do_udp_send_handler(const boost::system::error_code & ec,
+                                                   size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "session-ws::udp-send [" << to_string() << "]: " << ec.message();
+	} else {
+		LOG(trace) << "session-ws::udp-send [" << to_string() << "]: len=" << length;
 	}
 
 	// Handle next WebSocket packet
@@ -264,7 +317,25 @@ auto tcp2udp::tcp::session_ws::do_recv_handler(const boost::system::error_code &
 	}
 
 	LOG(trace) << "session-ws::recv [" << to_string(true) << "]: len=" << length;
-	m_ws.write(asio::buffer(m_buffer_recv, length));
+	m_ws_recv_length = length;
+	m_ws.async_write(asio::buffer(m_buffer_recv, m_ws_recv_length),
+	                 [self = shared_from_this()](const auto & ec, size_t length) {
+		                 self->do_ws_send_handler(ec, length);
+	                 });
+}
+
+auto tcp2udp::tcp::session_ws::do_ws_send_handler(const boost::system::error_code & ec,
+                                                  size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::operation_aborted)
+			return;
+		LOG(error) << "session-ws::ws-send [" << to_string() << "]: " << ec.message();
+		// Connection failed - cancel UDP receiver
+		m_socket_udp_dest.cancel();
+		return;
+	}
+
+	LOG(trace) << "session-ws::ws-send [" << to_string() << "]: len=" << length;
 
 	// Handle next UDP packet
 	do_recv();

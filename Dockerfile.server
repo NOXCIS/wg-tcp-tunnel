@@ -1,0 +1,58 @@
+# wg-tcp-tunnel - Server Dockerfile
+# SPDX-FileCopyrightText: 2023-2025 Arkadiusz Bokowy and contributors
+# SPDX-License-Identifier: MIT
+
+FROM ubuntu:22.04 AS builder
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    libboost-dev \
+    libboost-log-dev \
+    libboost-program-options-dev \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy source code
+WORKDIR /build
+COPY . .
+
+# Build the project
+RUN cmake -S . -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_WEBSOCKET=ON \
+    && cmake --build build
+
+# Runtime stage
+FROM ubuntu:22.04
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    libboost-log1.74.0 \
+    libboost-program-options1.74.0 \
+    libssl3 \
+    netcat-openbsd \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy the binary from builder
+COPY --from=builder /build/build/wg-tcp-tunnel /usr/local/bin/wg-tcp-tunnel
+
+# Copy entrypoint script
+COPY docker/entrypoint-server.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Copy test UDP server scripts
+COPY docker/test-udp-server.sh /test-udp-server.sh
+COPY docker/test-udp-server.py /test-udp-server.py
+RUN chmod +x /test-udp-server.sh /test-udp-server.py
+
+# Expose TCP port for incoming connections
+EXPOSE 51820
+
+# Expose UDP port for WireGuard (or test server)
+EXPOSE 51820/udp
+
+ENTRYPOINT ["/entrypoint.sh"]
+
