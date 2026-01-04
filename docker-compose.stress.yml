@@ -202,6 +202,25 @@ services:
           echo 'ERROR: Cannot resolve client-tcp hostname'
           exit 1
         fi
+        # Wait for WebSocket services to be ready (if they exist)
+        echo 'Checking for WebSocket services...'
+        if getent hosts server-ws >/dev/null 2>&1 && getent hosts client-ws >/dev/null 2>&1; then
+          echo 'WebSocket services detected, waiting for them to be ready...'
+          for i in {1..30}; do
+            if nc -z server-ws 51820 2>/dev/null && nc -z client-ws 51822 2>/dev/null; then
+              echo 'WebSocket services ready!'
+              break
+            fi
+            echo '  Waiting for server-ws:51820 and client-ws:51822...'
+            sleep 2
+            if [ "$$i" -eq 30 ]; then
+              echo 'WARNING: WebSocket services did not become ready in time, continuing anyway...'
+              break
+            fi
+          done
+        else
+          echo 'WebSocket services not found (not in websocket profile), skipping WebSocket tests...'
+        fi
         echo 'Services ready! Starting full stress test suite...'
         mkdir -p /results
         cd /tests

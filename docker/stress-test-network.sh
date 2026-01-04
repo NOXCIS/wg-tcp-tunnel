@@ -177,10 +177,10 @@ test_data['expected_max_loss'] = ${expected_max_loss}
 data['tests'].append(test_data)
 with open('${RESULT_FILE}', 'w') as f:
     json.dump(data, f, indent=2)
-"
+" || true
         
         # Check if within expected range
-        if (( $(echo "${loss} <= ${expected_max_loss}" | bc -l) )); then
+        if [ $(echo "${loss} <= ${expected_max_loss}" | bc -l) -eq 1 ]; then
             log_info "  PASSED (loss ${loss}% <= ${expected_max_loss}%)"
             return 0
         else

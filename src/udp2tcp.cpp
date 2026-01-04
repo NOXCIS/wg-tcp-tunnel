@@ -32,6 +32,17 @@ auto udp2tcp::run(utils::transport transport) -> void {
 	LOG(info) << "run: " << utils::to_string(m_ep_udp_acc) << " >> "
 	          << utils::to_string(m_ep_tcp_dest_cache);
 	m_transport = transport;
+	
+	// Configure UDP socket receive buffer to handle high packet rates
+	// Default is often ~200KB, increase to 1MB to reduce packet drops
+	try {
+		asio::socket_base::receive_buffer_size option(1024 * 1024); // 1MB
+		m_socket_udp_acc.set_option(option);
+		LOG(debug) << "UDP receive buffer set to 1MB";
+	} catch (const std::exception & e) {
+		LOG(warning) << "Failed to set UDP receive buffer size: " << e.what();
+	}
+	
 #if ENABLE_WEBSOCKET
 	// Ensure that the WebSocket stream will be binary
 	m_ws.binary(true);
@@ -216,10 +227,8 @@ auto udp2tcp::do_keepalive_send_handler(const boost::system::error_code & ec, si
 }
 
 auto udp2tcp::do_send() -> void {
-	// Prevent overlapping receives
-	if (m_udp_recv_in_progress)
-		return;
-	m_udp_recv_in_progress = true;
+	// Allow overlapping receives - async operations are thread-safe
+	// This allows multiple UDP packets to be queued for TCP send
 	m_socket_udp_acc.async_receive_from(
 	    asio::buffer(m_buffer_send), m_ep_udp_sender,
 	    [this](const auto & ec, size_t length) { do_send_handler(ec, length); });
@@ -267,7 +276,6 @@ auto udp2tcp::do_send_buffer_handler(const boost::system::error_code & ec, size_
 }
 
 auto udp2tcp::do_send_handler(const boost::system::error_code & ec, size_t length) -> void {
-	m_udp_recv_in_progress = false;
 
 	if (ec) {
 		LOG(error) << "send [" << to_string() << "]: " << ec.message();

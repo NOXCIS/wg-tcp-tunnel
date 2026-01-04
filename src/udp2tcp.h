@@ -93,18 +93,18 @@ private:
 	// TCP keep-alive idle time in seconds, 0 to disable
 	int m_tcp_keep_alive_idle_time = 0;
 	// Buffers for sending and receiving data
-	std::array<char, 4096> m_buffer_send;
+	// Increased from 4096 to 65536 (64KB) to handle more packets before dropping
+	std::array<char, 65536> m_buffer_send;
 	size_t m_buffer_send_length;
 	asio::streambuf m_buffer_recv;
 	// Buffer for async UDP response send (must persist during async op)
-	std::array<char, 4096> m_buffer_udp_send;
+	// Increased from 4096 to 65536 (64KB) to match send buffer
+	std::array<char, 65536> m_buffer_udp_send;
 	size_t m_buffer_udp_send_length = 0;
 	// Header buffer for async TCP send operations (must persist during async op)
 	utils::ip::udp::header m_tcp_send_header{ 0, 0, 0 };
 	// Flag to indicate if a TCP send is in progress (prevent overlapping sends)
 	bool m_tcp_send_in_progress = false;
-	// Flag to indicate if a UDP receive is in progress (prevent overlapping receives)
-	bool m_udp_recv_in_progress = false;
 #if ENABLE_WEBSOCKET
 	ws::stream<asio::ip::tcp::socket &> m_ws{ m_socket_tcp_dest };
 	beast::flat_buffer m_ws_buffer_recv;

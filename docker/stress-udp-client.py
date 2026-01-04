@@ -234,14 +234,19 @@ class StressTestClient:
                     continue
                 
                 with self.lock:
-                    self.stats.packets_received += 1
-                    self.stats.bytes_received += len(data)
-                    
-                    # Calculate latency
+                    # Only count as received if this is a packet we actually sent
+                    # (i.e., it's in pending_packets)
                     if seq in self.pending_packets:
+                        self.stats.packets_received += 1
+                        self.stats.bytes_received += len(data)
                         latency_ms = (recv_time - self.pending_packets[seq]) * 1000
                         self.stats.add_latency(latency_ms)
                         del self.pending_packets[seq]
+                    else:
+                        # Duplicate or unexpected packet - don't count as received
+                        # but still count bytes for throughput measurement
+                        self.stats.bytes_received += len(data)
+                        latency_ms = 0
                     
                     # Check for out-of-order
                     if seq < self.last_seq_received:
@@ -249,7 +254,10 @@ class StressTestClient:
                     self.last_seq_received = max(self.last_seq_received, seq)
                 
                 if self.verbose and seq % 1000 == 0:
-                    print(f"Received packet #{seq}, latency: {latency_ms:.2f}ms ({self.stats.packets_received} total)")
+                    if latency_ms > 0:
+                        print(f"Received packet #{seq}, latency: {latency_ms:.2f}ms ({self.stats.packets_received} total)")
+                    else:
+                        print(f"Received duplicate/unexpected packet #{seq} ({self.stats.packets_received} unique received)")
                     
             except socket.timeout:
                 continue

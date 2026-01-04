@@ -193,14 +193,27 @@ run_tcp_tests() {
 run_websocket_tests() {
     log_header "=== WebSocket Transport Tests ==="
     
+    # Check if WebSocket services are available
+    local ws_server_host="server-ws"
+    local ws_client_host="${WS_HOST:-client-ws}"
+    
+    if ! getent hosts "${ws_server_host}" >/dev/null 2>&1 || ! getent hosts "${ws_client_host}" >/dev/null 2>&1; then
+        log_warn "WebSocket services not available (server-ws or client-ws not found)"
+        log_warn "Skipping WebSocket tests. Use --profile websocket to enable WebSocket services."
+        skip_test "WebSocket Stress" "WebSocket services not available"
+        skip_test "WebSocket Throughput" "WebSocket services not available"
+        skip_test "WebSocket Reconnection" "WebSocket services not available"
+        skip_test "WebSocket Network Conditions" "WebSocket services not available"
+        skip_test "WebSocket Stability" "WebSocket services not available"
+        return 0
+    fi
+    
     # WebSocket-specific tests
     # WebSocket server is at server-ws:51820 for handshake tests
-    local ws_server_host="${WS_HOST:-server-ws}"
     local ws_server_port="51820"
     run_test "WebSocket Stress" "${SCRIPT_DIR}/stress-test-websocket.sh" "${ws_server_host}" "${ws_server_port}"
     
     # WebSocket UDP tests should use client-ws:51822 (the WebSocket client's UDP port)
-    local ws_client_host="${WS_HOST:-client-ws}"
     local ws_client_port="${WS_PORT:-51822}"
     # Also run general tests in WebSocket mode
     run_test "WebSocket Throughput" "${SCRIPT_DIR}/stress-test-throughput.sh" "${ws_client_host}" "${ws_client_port}" "websocket" "15"
@@ -215,7 +228,7 @@ run_websocket_tests() {
     if [ "${QUICK}" = "true" ]; then
         skip_test "WebSocket Stability" "Quick mode enabled"
     else
-        run_test "WebSocket Stability" "${SCRIPT_DIR}/stress-test-stability.sh" "${HOST}" "${UDP_PORT}" "websocket" "300"
+        run_test "WebSocket Stability" "${SCRIPT_DIR}/stress-test-stability.sh" "${ws_client_host}" "${ws_client_port}" "websocket" "300"
     fi
 }
 
