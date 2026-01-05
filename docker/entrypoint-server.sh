@@ -11,6 +11,8 @@ UDP_PORT=${UDP_PORT:-51820}
 VERBOSE=${VERBOSE:-0}
 TEST_MODE=${TEST_MODE:-false}
 WEBSOCKET=${WEBSOCKET:-false}
+WIREGUARD_MODE=${WIREGUARD_MODE:-false}
+WG_KEYS_DIR=${WG_KEYS_DIR:-/wg-keys}
 
 # Build command arguments
 ARGS=(
@@ -50,8 +52,27 @@ fi
 echo "  Arguments: ${ARGS[*]}"
 echo ""
 
-# If in test mode, start UDP echo server in background
-if [ "${TEST_MODE}" = "true" ]; then
+# If in WireGuard mode, start WireGuard setup instead of test server
+if [ "${WIREGUARD_MODE}" = "true" ]; then
+    echo "WireGuard mode: Starting WireGuard server setup..."
+    
+    # Create WireGuard keys directory if it doesn't exist
+    mkdir -p "${WG_KEYS_DIR}"
+    
+    # Export environment variables for WireGuard setup script
+    export WG_KEYS_DIR
+    export WG_LISTEN_PORT="${UDP_PORT}"
+    
+    # Start WireGuard setup script in background
+    /wg-setup-server.sh &
+    WG_SETUP_PID=$!
+    echo "WireGuard setup started with PID ${WG_SETUP_PID}"
+    
+    # Wait a moment for WireGuard to initialize
+    sleep 3
+    echo ""
+# If in test mode (not WireGuard), start UDP echo server in background
+elif [ "${TEST_MODE}" = "true" ]; then
     echo "Test mode: Starting UDP echo server on port ${UDP_PORT}..."
     # Try Python script first, fallback to shell script
     # Use quiet mode to reduce log spam during stress tests

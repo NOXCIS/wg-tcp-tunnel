@@ -79,9 +79,9 @@ m_socket_udp_acc.set_option(option);
 1. ✅ **Remove UDP receive serialization** (easiest, high impact) - **DONE**
 2. ✅ **Increase buffer sizes** (easy, high impact) - **DONE** (4096 → 65536 bytes)
 3. ✅ **Configure socket buffers** (easy, high impact) - **DONE** (1MB UDP receive buffer)
-4. ⚠️ **Add UDP receive queue** (medium complexity, very high impact) - **TODO**
-5. ⚠️ **Connection pooling** (medium complexity, very high impact) - **TODO**
-6. ⚠️ **Per-source connections** (complex, very high impact) - **TODO**
+4. ✅ **Add UDP receive queue** (medium complexity, very high impact) - **DONE**
+5. ✅ **Connection pooling** (medium complexity, very high impact) - **DONE** (Combined with #6)
+6. ✅ **Per-source connections** (complex, very high impact) - **DONE**
 
 ## Implemented Fixes
 
@@ -100,9 +100,25 @@ m_socket_udp_acc.set_option(option);
 - **Change**: Set UDP socket receive buffer to 1MB using `SO_RCVBUF`
 - **Impact**: OS can buffer more packets before dropping (default is often ~200KB)
 
+### ✅ Fix 1.3: Added UDP Receive Queue
+- **File**: `src/udp2tcp.cpp`, `src/udp2tcp.h`
+- **Change**: Added `queued_packet` struct and `m_udp_queue` to buffer packets when TCP send is busy
+- **Impact**: Packets are queued instead of dropped when TCP connection is busy
+
+### ✅ Fix 2.1 & 2.2: Per-Source Connection Management (Combined with Connection Pooling)
+- **File**: `src/udp2tcp.cpp`, `src/udp2tcp.h`
+- **Change**: 
+  - Added `source_connection` struct with per-source TCP socket, buffers, and state
+  - Added `m_source_connections` unordered_map keyed by UDP source endpoint
+  - Created dedicated TCP connection for each unique UDP source (WireGuard peer)
+  - Each connection has its own send queue, buffers, and WebSocket stream
+  - Added automatic cleanup of idle connections (120 second timeout)
+  - Maintains WireGuard/AmneziaWG compatibility by preserving source endpoints
+- **Impact**: Each WireGuard peer gets isolated connection, eliminating cross-client interference
+
 ## Expected Results
 
 - **Priority 1 fixes**: Should reduce loss from 60% to <10% for 5-10 concurrent clients
 - **Priority 2 fixes**: Should reduce loss to <1% for 20-50 concurrent clients
-- **Priority 3 fixes**: Should eliminate loss for any number of clients
+- **All fixes combined**: Should eliminate loss for any number of clients (up to MAX_CONNECTIONS=100)
 

@@ -12,6 +12,8 @@ SERVER_PORT=${SERVER_PORT:-51820}
 VERBOSE=${VERBOSE:-0}
 TEST_MODE=${TEST_MODE:-false}
 WEBSOCKET=${WEBSOCKET:-false}
+WIREGUARD_MODE=${WIREGUARD_MODE:-false}
+WG_KEYS_DIR=${WG_KEYS_DIR:-/wg-keys}
 
 # Wait for server to be ready and resolve hostname to IP
 echo "Waiting for server ${SERVER_HOST}:${SERVER_PORT} to be ready..."
@@ -58,6 +60,11 @@ if [ -n "${TCP_KEEP_ALIVE}" ]; then
     ARGS+=("--tcp-keep-alive=${TCP_KEEP_ALIVE}")
 fi
 
+# Add max connections if specified (environment variable is also supported directly)
+if [ -n "${MAX_CONNECTIONS}" ]; then
+    ARGS+=("--max-connections=${MAX_CONNECTIONS}")
+fi
+
 echo "Starting wg-tcp-tunnel client..."
 echo "  UDP listen: 0.0.0.0:${UDP_PORT}"
 echo "  TCP forward: ${SERVER_IP}:${SERVER_PORT} (${SERVER_HOST})"
@@ -69,8 +76,28 @@ fi
 echo "  Arguments: ${ARGS[*]}"
 echo ""
 
-# If in test mode, wait a bit then start UDP test client
-if [ "${TEST_MODE}" = "true" ]; then
+# If in WireGuard mode, start WireGuard setup
+if [ "${WIREGUARD_MODE}" = "true" ]; then
+    echo "WireGuard mode: Starting WireGuard client setup..."
+    
+    # Create WireGuard keys directory if it doesn't exist
+    mkdir -p "${WG_KEYS_DIR}"
+    
+    # Export environment variables for WireGuard setup script
+    export WG_KEYS_DIR
+    export WG_ENDPOINT="127.0.0.1:${UDP_PORT}"
+    
+    # Wait for tunnel to be ready before starting WireGuard
+    echo "Waiting 3 seconds for tunnel to establish..."
+    sleep 3
+    
+    # Start WireGuard setup script in background
+    /wg-setup-client.sh &
+    WG_SETUP_PID=$!
+    echo "WireGuard setup started with PID ${WG_SETUP_PID}"
+    echo ""
+# If in test mode (not WireGuard), wait a bit then start UDP test client
+elif [ "${TEST_MODE}" = "true" ]; then
     echo "Test mode: Waiting 2 seconds for tunnel to be ready..."
     sleep 2
     echo "Starting UDP test client..."

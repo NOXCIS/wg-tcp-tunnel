@@ -212,21 +212,48 @@ test_rapid_connection_creation() {
     log_test "Rapid Connection Creation Test"
     
     local num_connections=100
+    local timeout=3.0
+    
+    log_info "  Testing ${num_connections} rapid UDP connections..."
+    
+    # Use Python-based test that properly handles UDP send/receive
+    # Capture stderr separately to show any errors, but get JSON from stdout
+    local json_output=$(python3 "${SCRIPT_DIR}/test-rapid-connection.py" \
+        "${HOST}" "${PORT}" \
+        --num-attempts ${num_connections} \
+        --timeout ${timeout} \
+        --json 2>/dev/null)
+    
+    # Parse results from JSON
     local success=0
     local failure=0
+    local success_rate=0
     
-    log_info "  Creating ${num_connections} rapid connections..."
+    if [ -n "${json_output}" ]; then
+        success=$(echo "${json_output}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('success', 0))" 2>/dev/null || echo "0")
+        failure=$(echo "${json_output}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('failure', 0))" 2>/dev/null || echo "0")
+        success_rate=$(echo "${json_output}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('success_rate_percent', 0))" 2>/dev/null || echo "0")
+    fi
     
-    for i in $(seq 1 ${num_connections}); do
-        # Quick connection test
-        if echo "rapid-${i}" | timeout 1 nc -u -w 0.1 "${HOST}" "${PORT}" >/dev/null 2>&1; then
-            ((success++))
-        else
-            ((failure++))
+    # If parsing failed, try to get from non-JSON output as fallback
+    if [ "${success}" = "0" ] && [ "${failure}" = "0" ]; then
+        local test_output=$(python3 "${SCRIPT_DIR}/test-rapid-connection.py" \
+            "${HOST}" "${PORT}" \
+            --num-attempts ${num_connections} \
+            --timeout ${timeout} 2>&1)
+        success=$(echo "${test_output}" | grep -E 'success: [0-9]+' | grep -oE '[0-9]+' | head -1 || echo "0")
+        failure=$(echo "${test_output}" | grep -E 'failed: [0-9]+' | grep -oE '[0-9]+' | head -1 || echo "0")
+        if [ "${num_connections}" -gt 0 ]; then
+            success_rate=$(echo "scale=2; ${success} * 100 / ${num_connections}" | bc 2>/dev/null || echo "0")
         fi
-    done
+    fi
     
-    log_info "  Results: ${success} success, ${failure} failed"
+    log_info "  Results: ${success} success, ${failure} failed (${success_rate}% success rate)"
+    
+    # Show test output if verbose
+    if [ "${VERBOSE:-}" = "1" ]; then
+        echo "${test_result}"
+    fi
     
     python3 -c "
 import json
@@ -236,13 +263,14 @@ data['tests'].append({
     'name': 'rapid_connection_creation',
     'attempts': ${num_connections},
     'success': ${success},
-    'failure': ${failure}
+    'failure': ${failure},
+    'success_rate_percent': ${success_rate}
 })
 with open('${RESULT_FILE}', 'w') as f:
     json.dump(data, f, indent=2)
 "
     
-    # Allow some failures due to async nature
+    # Allow some failures due to async nature, but require >50% success
     [ ${success} -gt $((num_connections / 2)) ]
 }
 

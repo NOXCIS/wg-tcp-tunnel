@@ -19,6 +19,7 @@ include(GNUInstallDirs)
 option(ENABLE_NGROK "Enable NGROK support" OFF)
 option(ENABLE_RUNIT "Enable runit support" OFF)
 option(ENABLE_SYSTEMD "Enable systemd support" OFF)
+option(ENABLE_TLS "Enable TLS/SSL support" ON)
 option(ENABLE_WEBSOCKET "Enable WebSocket support" OFF)
 
 set(WGTT_RUNIT_ARGS "-U 127.0.0.1:51820 --ngrok-dst-tcp-endpoint uri=tcp:.*"
@@ -30,6 +31,7 @@ add_compile_definitions(PROJECT_NAME="${PROJECT_NAME}")
 add_compile_definitions(PROJECT_VERSION="${PROJECT_VERSION}")
 add_compile_definitions(ENABLE_NGROK=$<BOOL:${ENABLE_NGROK}>)
 add_compile_definitions(ENABLE_SYSTEMD=$<BOOL:${ENABLE_SYSTEMD}>)
+add_compile_definitions(ENABLE_TLS=$<BOOL:${ENABLE_TLS}>)
 add_compile_definitions(ENABLE_WEBSOCKET=$<BOOL:${ENABLE_WEBSOCKET}>)
 
 if(WIN32)
@@ -48,10 +50,13 @@ target_link_libraries(wg-tcp-tunnel PRIVATE Boost::log)
 target_link_libraries(wg-tcp-tunnel PRIVATE Boost::log_setup)
 target_link_libraries(wg-tcp-tunnel PRIVATE Boost::program_options)
 
-if(ENABLE_NGROK)
+if(ENABLE_TLS OR ENABLE_NGROK)
 	find_package(OpenSSL REQUIRED)
+	target_link_libraries(wg-tcp-tunnel PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
+
+if(ENABLE_NGROK)
 	target_sources(wg-tcp-tunnel PRIVATE src/ngrok.cpp)
-	target_link_libraries(wg-tcp-tunnel PRIVATE OpenSSL::SSL)
 endif()
 
 if(ENABLE_RUNIT)

@@ -1,6 +1,7 @@
 // wg-tcp-tunnel - main.cpp
 // SPDX-FileCopyrightText: 2023-2025 Arkadiusz Bokowy and contributors
 // SPDX-License-Identifier: MIT
+// Build: TLS+WebSocket enabled
 
 #include <cstdlib>
 #include <iostream>
@@ -103,6 +104,7 @@ auto main(int argc, char * argv[]) -> int {
 	int tcp_keep_alive = 0;
 	size_t count_verbose;
 	size_t count_quiet;
+	size_t max_connections = 100;
 
 	po::options_description options("Options");
 	auto o_builder = options.add_options();
@@ -119,6 +121,28 @@ auto main(int argc, char * argv[]) -> int {
 	o_builder("tcp-keep-alive", po::value(&tcp_keep_alive)->implicit_value(120),
 	          "enable TCP keep-alive on TCP socket(s) optionally specifying the keep-alive "
 	          "idle time in seconds");
+	o_builder("max-connections", po::value(&max_connections)->default_value(100),
+	          "maximum number of concurrent TCP connections per UDP source (default: 100)");
+
+#if ENABLE_TLS
+	bool tls = false;
+	std::string tls_cert;
+	std::string tls_key;
+	std::string tls_ca;
+	bool tls_verify = true;
+	bool tls_allow_self_signed = false;
+	bool tls_skip_verification = false;
+	o_builder("tls,S", po::bool_switch(&tls), "enable TLS/SSL encryption");
+	o_builder("tls-cert", po::value(&tls_cert), "server certificate file path (PEM format)");
+	o_builder("tls-key", po::value(&tls_key), "server private key file path (PEM format)");
+	o_builder("tls-ca", po::value(&tls_ca), "CA certificate file path for verification (PEM format)");
+	o_builder("tls-no-verify", po::bool_switch()->notifier([&tls_verify](bool v) { if (v) tls_verify = false; }),
+	          "disable certificate verification");
+	o_builder("tls-allow-self-signed", po::bool_switch(&tls_allow_self_signed),
+	          "allow self-signed certificates");
+	o_builder("tls-skip-verification", po::bool_switch(&tls_skip_verification),
+	          "skip all certificate verification (insecure, testing only)");
+#endif
 
 #if ENABLE_WEBSOCKET
 	bool websocket = false;
@@ -239,6 +263,25 @@ auto main(int argc, char * argv[]) -> int {
 		return EXIT_FAILURE;
 	}
 
+#if ENABLE_TLS
+	// Validate TLS options
+	if (tls) {
+		// Server mode requires cert and key
+		if (is_server && (tls_cert.empty() || tls_key.empty())) {
+			std::cerr << PROJECT_NAME << ": TLS server mode requires '--tls-cert' and '--tls-key'" << "\n";
+			return EXIT_FAILURE;
+		}
+		if (tls_skip_verification) {
+			std::cerr << PROJECT_NAME << ": WARNING: TLS verification is disabled. "
+			          << "This is insecure and should only be used for testing." << "\n";
+		}
+	}
+	if (!tls && (!tls_cert.empty() || !tls_key.empty() || !tls_ca.empty())) {
+		std::cerr << PROJECT_NAME << ": TLS certificate options require '--tls' to be enabled" << "\n";
+		return EXIT_FAILURE;
+	}
+#endif
+
 #if ENABLE_WEBSOCKET
 	if (websocket_headers.size() > 0 && !websocket) {
 		std::cerr << PROJECT_NAME << ": '--web-socket-header' can be used only with "
@@ -247,17 +290,79 @@ auto main(int argc, char * argv[]) -> int {
 	}
 #endif
 
+	// Check for MAX_CONNECTIONS environment variable (overrides command-line default)
+	const char * env_max_connections = std::getenv("MAX_CONNECTIONS");
+	if (env_max_connections != nullptr) {
+		try {
+			max_connections = std::stoul(env_max_connections);
+			if (max_connections == 0) {
+				std::cerr << PROJECT_NAME << ": MAX_CONNECTIONS must be greater than 0" << "\n";
+				return EXIT_FAILURE;
+			}
+		} catch (const std::exception &) {
+			std::cerr << PROJECT_NAME << ": Invalid MAX_CONNECTIONS environment variable value" << "\n";
+			return EXIT_FAILURE;
+		}
+	}
+
 	asio::io_context ioc;
 	wg::tunnel::tcp2udp tcp2udp(ioc, ep_src_tcp, ep_dst_udp);
 	wg::tunnel::udp2tcp udp2tcp(ioc, ep_src_udp, *udp2tcp_dest_provider);
 
 	tcp2udp.keep_alive_tcp(tcp_keep_alive);
 	udp2tcp.keep_alive_tcp(tcp_keep_alive);
+	udp2tcp.max_connections(max_connections);
+	
+	// Check for MAX_QUEUE_SIZE environment variable
+	const char * env_max_queue_size = std::getenv("MAX_QUEUE_SIZE");
+	if (env_max_queue_size != nullptr) {
+		try {
+			const size_t max_queue_size = std::stoul(env_max_queue_size);
+			if (max_queue_size == 0) {
+				std::cerr << PROJECT_NAME << ": MAX_QUEUE_SIZE must be greater than 0" << "\n";
+				return EXIT_FAILURE;
+			}
+			udp2tcp.max_queue_size(max_queue_size);
+		} catch (const std::exception &) {
+			std::cerr << PROJECT_NAME << ": Invalid MAX_QUEUE_SIZE environment variable value" << "\n";
+			return EXIT_FAILURE;
+		}
+	}
 #if ENABLE_NGROK
 	tcp2udp.keep_alive_app(ngrok_keep_alive);
 	udp2tcp.keep_alive_app(ngrok_keep_alive);
 #endif
+#if ENABLE_TLS
+	wg::utils::tls_config tls_config;
+	if (tls) {
+		tls_config.cert_path = tls_cert;
+		tls_config.key_path = tls_key;
+		tls_config.ca_path = tls_ca;
+		tls_config.verify = tls_verify;
+		tls_config.allow_self_signed = tls_allow_self_signed;
+		tls_config.skip_verification = tls_skip_verification;
+		tcp2udp.tls_config(tls_config);
+		udp2tcp.tls_config(tls_config);
 #if ENABLE_WEBSOCKET
+		if (websocket) {
+			transport = wg::utils::transport::wss;
+			tcp2udp.ws_headers(websocket_headers);
+			udp2tcp.ws_headers(websocket_headers);
+		} else {
+			transport = wg::utils::transport::tls;
+		}
+#else
+		transport = wg::utils::transport::tls;
+#endif
+	}
+#if ENABLE_WEBSOCKET
+	else if (websocket) {
+		transport = wg::utils::transport::websocket;
+		tcp2udp.ws_headers(websocket_headers);
+		udp2tcp.ws_headers(websocket_headers);
+	}
+#endif
+#elif ENABLE_WEBSOCKET
 	if (websocket) {
 		transport = wg::utils::transport::websocket;
 		tcp2udp.ws_headers(websocket_headers);

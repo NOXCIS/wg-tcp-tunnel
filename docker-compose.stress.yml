@@ -60,6 +60,8 @@ services:
       - TEST_MODE=false  # Disable test client for stress tests (stress tester will send packets)
       - TCP_KEEP_ALIVE=120
       - WEBSOCKET=false
+      - MAX_CONNECTIONS=1000  # Increase connection limit for stress testing
+      - MAX_QUEUE_SIZE=1000  # UDP packet queue size (increase for high throughput)
     networks:
       - stress-network
     depends_on:
@@ -115,6 +117,7 @@ services:
       - TEST_MODE=true
       - TCP_KEEP_ALIVE=120
       - WEBSOCKET=true
+      - MAX_QUEUE_SIZE=1000  # UDP packet queue size (increase for high throughput)
     networks:
       - stress-network
     depends_on:
@@ -175,6 +178,7 @@ services:
     volumes:
       - ./docker:/tests:ro
       - stress-results:/results
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - HOST=client-tcp
       - UDP_PORT=51822
@@ -193,6 +197,8 @@ services:
       - bash
       - -c
       - |
+        echo 'Installing Docker CLI for WireGuard tests...'
+        apt-get update -qq && apt-get install -y -qq docker.io > /dev/null 2>&1 || true
         echo 'Waiting for services to be ready...'
         # Wait for client container to start (UDP is connectionless, so we wait a fixed time)
         # The client container should be ready after depends_on, but give it extra time
@@ -319,11 +325,333 @@ services:
       - websocket
       - stress-ws-quick
 
+  # ============================================================
+  # WireGuard Live Test Services
+  # ============================================================
+  # These services run real WireGuard interfaces through the tunnel
+  # for realistic testing with actual WireGuard protocol traffic.
+  
+  server-wg:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: wg-tcp-tunnel-server-wg
+    ports:
+      - "51824:51820"      # TCP port for WireGuard tunnel
+      - "51824:51820/udp"  # UDP port for WireGuard
+    environment:
+      - TCP_PORT=51820
+      - UDP_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=false
+      - WIREGUARD_MODE=true
+      - TCP_KEEP_ALIVE=120
+      - WG_KEYS_DIR=/wg-keys
+    networks:
+      - stress-network
+    volumes:
+      - wg-keys:/wg-keys
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "51820"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    profiles:
+      - wireguard
+      - wg-test
+
+  client-wg:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-client-wg
+    ports:
+      - "51825:51822/udp"  # UDP port for WireGuard client
+    environment:
+      - UDP_PORT=51822
+      - SERVER_HOST=server-wg
+      - SERVER_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=false
+      - WIREGUARD_MODE=true
+      - TCP_KEEP_ALIVE=120
+      - WEBSOCKET=false
+      - MAX_QUEUE_SIZE=1000  # UDP packet queue size (increase for high throughput)
+      - WG_KEYS_DIR=/wg-keys
+    networks:
+      - stress-network
+    volumes:
+      - wg-keys:/wg-keys
+    depends_on:
+      server-wg:
+        condition: service_healthy
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    profiles:
+      - wireguard
+      - wg-test
+
+  # WireGuard WebSocket Services (uses 10.0.1.0/24 subnet to avoid conflicts with TCP services)
+  server-wg-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: wg-tcp-tunnel-server-wg-ws
+    ports:
+      - "51826:51820"      # WebSocket TCP port for WireGuard tunnel
+      - "51826:51820/udp"  # UDP port for WireGuard
+    environment:
+      - TCP_PORT=51820
+      - UDP_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=false
+      - WIREGUARD_MODE=true
+      - WEBSOCKET=true
+      - TCP_KEEP_ALIVE=120
+      - WG_KEYS_DIR=/wg-keys
+      - WG_SERVER_IP=10.0.1.1
+      - WG_CLIENT_IP=10.0.1.2
+    networks:
+      - stress-network
+    volumes:
+      - wg-keys-ws:/wg-keys
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "51820"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    profiles:
+      - wireguard
+      - wg-test-ws
+
+  client-wg-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-client-wg-ws
+    ports:
+      - "51827:51822/udp"  # UDP port for WireGuard client
+    environment:
+      - UDP_PORT=51822
+      - SERVER_HOST=server-wg-ws
+      - SERVER_PORT=51820
+      - VERBOSE=1
+      - TEST_MODE=false
+      - WIREGUARD_MODE=true
+      - WEBSOCKET=true
+      - TCP_KEEP_ALIVE=120
+      - MAX_QUEUE_SIZE=1000  # UDP packet queue size (increase for high throughput)
+      - WG_KEYS_DIR=/wg-keys
+      - WG_SERVER_IP=10.0.1.1
+      - WG_CLIENT_IP=10.0.1.2
+    networks:
+      - stress-network
+    volumes:
+      - wg-keys-ws:/wg-keys
+    depends_on:
+      server-wg-ws:
+        condition: service_healthy
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    profiles:
+      - wireguard
+      - wg-test-ws
+
+  # WireGuard Stress Test Runner (TCP mode)
+  wg-tester:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-wg-tester
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - RESULTS_DIR=/results
+    networks:
+      - stress-network
+    depends_on:
+      - client-wg
+    command: >
+      bash -c "
+        echo 'Installing docker CLI...'
+        apt-get update -qq && apt-get install -y -qq docker.io > /dev/null 2>&1 || true
+        echo 'WireGuard Stress Test Runner (TCP)'
+        echo '==================================='
+        echo ''
+        echo 'Waiting for WireGuard to be ready...'
+        sleep 20
+        # Wait for WireGuard handshake
+        for i in {1..30}; do
+          if docker exec wg-tcp-tunnel-client-wg wg show wg0 latest-handshakes 2>/dev/null | grep -q '[0-9]'; then
+            echo 'WireGuard is ready!'
+            break
+          fi
+          echo '  Waiting for WireGuard handshake... ($$i/30)'
+          sleep 2
+          if [ \"$$i\" -eq 30 ]; then
+            echo 'WARNING: WireGuard handshake did not complete in time, continuing anyway...'
+            break
+          fi
+        done
+        echo ''
+        echo 'Starting WireGuard stress tests (TCP mode)...'
+        echo ''
+        mkdir -p /results
+        cd /tests
+        export RESULTS_DIR=/results
+        bash stress-test-wireguard.sh tcp wg-tcp-tunnel-client-wg 10.0.0.1
+      "
+    profiles:
+      - wireguard
+      - wg-test
+
+  # WireGuard Stress Test Runner (WebSocket mode)
+  wg-tester-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-wg-tester-ws
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - RESULTS_DIR=/results
+    networks:
+      - stress-network
+    depends_on:
+      - client-wg-ws
+    command: >
+      bash -c "
+        echo 'Installing docker CLI...'
+        apt-get update -qq && apt-get install -y -qq docker.io > /dev/null 2>&1 || true
+        echo 'WireGuard Stress Test Runner (WebSocket)'
+        echo '========================================='
+        echo ''
+        echo 'Waiting for WireGuard to be ready...'
+        sleep 20
+        # Wait for WireGuard handshake
+        for i in {1..30}; do
+          if docker exec wg-tcp-tunnel-client-wg-ws wg show wg0 latest-handshakes 2>/dev/null | grep -q '[0-9]'; then
+            echo 'WireGuard is ready!'
+            break
+          fi
+          echo '  Waiting for WireGuard handshake... ($$i/30)'
+          sleep 2
+          if [ \"$$i\" -eq 30 ]; then
+            echo 'WARNING: WireGuard handshake did not complete in time, continuing anyway...'
+            break
+          fi
+        done
+        echo ''
+        echo 'Starting WireGuard stress tests (WebSocket mode)...'
+        echo ''
+        mkdir -p /results
+        cd /tests
+        export RESULTS_DIR=/results
+        bash stress-test-wireguard.sh websocket wg-tcp-tunnel-client-wg-ws 10.0.1.1
+      "
+    profiles:
+      - wireguard
+      - wg-test-ws
+
+  # Quick WireGuard Test (handshake, ping, short throughput)
+  wg-tester-quick:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: wg-tcp-tunnel-wg-tester-quick
+    entrypoint: []  # Override entrypoint to skip client entrypoint script
+    volumes:
+      - ./docker:/tests:ro
+      - stress-results:/results
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - RESULTS_DIR=/results
+    networks:
+      - stress-network
+    depends_on:
+      - client-wg
+    command: >
+      bash -c "
+        echo 'Installing docker CLI...'
+        apt-get update -qq && apt-get install -y -qq docker.io > /dev/null 2>&1 || true
+        echo 'WireGuard Quick Test Runner'
+        echo '==========================='
+        echo ''
+        echo 'Waiting for WireGuard to be ready...'
+        sleep 15
+        # Wait for WireGuard handshake
+        for i in {1..20}; do
+          if docker exec wg-tcp-tunnel-client-wg wg show wg0 latest-handshakes 2>/dev/null | grep -q '[0-9]'; then
+            echo 'WireGuard is ready!'
+            break
+          fi
+          echo '  Waiting for WireGuard handshake... ($$i/20)'
+          sleep 1
+          if [ \"$$i\" -eq 20 ]; then
+            echo 'WARNING: WireGuard handshake did not complete in time, continuing anyway...'
+            break
+          fi
+        done
+        echo ''
+        echo 'Running quick WireGuard tests...'
+        echo ''
+        mkdir -p /results
+        cd /tests
+        export RESULTS_DIR=/results
+        # Quick tests: handshake, ping (10 packets), short iperf (5s)
+        echo '[TEST] WireGuard Handshake Check'
+        docker exec wg-tcp-tunnel-client-wg wg show wg0 2>/dev/null | head -5 || echo 'FAILED: WireGuard interface not found'
+        echo ''
+        echo '[TEST] Ping Test (10 packets)'
+        docker exec wg-tcp-tunnel-client-wg ping -c 10 -i 0.2 10.0.0.1 2>&1 | tail -3 || echo 'FAILED: Ping test failed'
+        echo ''
+        echo '[TEST] TCP Throughput (5 seconds)'
+        docker exec wg-tcp-tunnel-server-wg bash -c 'pkill iperf3 2>/dev/null; sleep 1; iperf3 -s -D --bind 10.0.0.1' 2>/dev/null || true
+        sleep 1
+        docker exec wg-tcp-tunnel-client-wg iperf3 -c 10.0.0.1 -t 5 2>&1 | tail -5 || echo 'FAILED: iperf3 TCP test failed'
+        echo ''
+        echo 'Quick WireGuard tests completed!'
+        echo 'Results are displayed above.'
+      "
+    profiles:
+      - wireguard
+      - wg-test-quick
+
 networks:
   stress-network:
     driver: bridge
 
 volumes:
   stress-results:
+    driver: local
+  wg-keys:
+    driver: local
+  wg-keys-ws:
     driver: local
 

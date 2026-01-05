@@ -20,10 +20,28 @@ namespace asio = boost::asio;
 
 enum class transport {
 	raw,
+#if ENABLE_TLS
+	tls,
+#endif
 #if ENABLE_WEBSOCKET
 	websocket,
+#if ENABLE_TLS
+	wss, // TLS + WebSocket
+#endif
 #endif
 };
+
+#if ENABLE_TLS
+// TLS configuration structure
+struct tls_config {
+	std::string cert_path;      // Server certificate file path
+	std::string key_path;       // Server private key file path
+	std::string ca_path;        // CA certificate file path (for verification)
+	bool verify = true;         // Enable certificate verification
+	bool allow_self_signed = false; // Allow self-signed certificates
+	bool skip_verification = false; // Skip all verification (insecure)
+};
+#endif
 
 namespace ip {
 namespace udp {

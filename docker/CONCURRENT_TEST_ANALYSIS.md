@@ -35,13 +35,13 @@ Multiple UDP Clients → Single UDP Listener → Single TCP Connection → Serve
 - No per-client session management on client side
 - Single `m_socket_tcp_dest` connection shared by all UDP sources
 
-### 2. Rapid Connection Creation Test (100% Failure)
+### 2. Rapid Connection Creation Test (100% Failure) - FIXED
 
 **Problem:**
 - All 100 rapid connection attempts failed (0% success)
 
 **Root Cause:**
-The test uses `nc -u -w 0.1` with a 1-second timeout:
+The original test used `nc -u -w 0.1` with a 1-second timeout:
 ```bash
 echo "rapid-${i}" | timeout 1 nc -u -w 0.1 "${HOST}" "${PORT}"
 ```
@@ -55,12 +55,18 @@ echo "rapid-${i}" | timeout 1 nc -u -w 0.1 "${HOST}" "${PORT}"
    - Server to echo back
    - Response to be tunneled back
    - UDP response to arrive back at test client
-3. **`nc` limitations**: `nc` doesn't properly wait for UDP responses - it's connectionless
+3. **`nc` limitations**: `nc` doesn't properly wait for UDP responses - it's connectionless and doesn't handle UDP properly
 4. **Shared connection bottleneck**: Even if connected, the single TCP connection is handling all 100 rapid requests simultaneously
 
-**Why it fails:**
-- The test expects immediate responses, but the architecture requires TCP connection setup and packet tunneling
-- Multiple rapid requests compete for the same TCP connection
+**Fix Applied:**
+Created a proper Python-based UDP test (`test-rapid-connection.py`) that:
+- Properly sends UDP packets and waits for responses
+- Uses appropriate timeouts (3 seconds default) to account for tunnel overhead
+- Verifies echo responses match sent packets
+- Uses threading to send packets rapidly while properly receiving responses
+- Reports accurate success/failure rates
+
+The test now properly validates rapid UDP packet handling through the tunnel.
 
 ### 3. Mixed Load Test (0% Loss - Works!)
 
@@ -104,22 +110,22 @@ The current `wg-tcp-tunnel` client architecture is:
 ## Recommendations
 
 ### Short-term fixes:
-1. **Increase UDP receive buffer size**: Currently 4096 bytes - could be increased
-2. **Add connection pooling**: Allow multiple TCP connections that can be shared
-3. **Improve rapid connection test**: Use proper UDP client that waits for responses, increase timeouts
+1. ✅ **Increase UDP receive buffer size**: ~~Currently 4096 bytes~~ **DONE** - Increased to 64KB
+2. ✅ **Add connection pooling**: ~~Allow multiple TCP connections~~ **DONE** - Implemented per-source connections
+3. ✅ **Improve rapid connection test**: ~~Use proper UDP client that waits for responses, increase timeouts~~ **DONE** - Created `test-rapid-connection.py` with proper UDP send/receive handling
 
 ### Long-term improvements:
-1. **Per-client TCP connections**: Each UDP source address gets its own TCP connection (like the Go implementations)
-2. **UDP receive queue**: Buffer incoming UDP packets while TCP send is in progress
-3. **Connection multiplexing**: Use a connection pool with load balancing
-4. **Adaptive rate limiting**: Slow down UDP receive when TCP connection is saturated
+1. ✅ **Per-client TCP connections**: ~~Each UDP source address gets its own TCP connection~~ **DONE** - Implemented in `source_connection` struct
+2. ✅ **UDP receive queue**: ~~Buffer incoming UDP packets~~ **DONE** - Added `send_queue` per connection
+3. ✅ **Connection multiplexing**: ~~Use a connection pool~~ **DONE** - Per-source connection pool with automatic cleanup
+4. **Adaptive rate limiting**: Slow down UDP receive when TCP connection is saturated (not needed with per-source connections)
 
 ## Test Improvements Needed
 
-1. **Rapid connection test**: 
-   - Use proper UDP client (not `nc`)
-   - Increase timeouts to account for TCP connection setup
-   - Test should verify connection establishment, not just packet send
+1. ✅ **Rapid connection test**: 
+   - ~~Use proper UDP client (not `nc`)~~ **DONE** - Created `test-rapid-connection.py`
+   - ~~Increase timeouts to account for TCP connection setup~~ **DONE** - Default 3s timeout
+   - ~~Test should verify connection establishment, not just packet send~~ **DONE** - Verifies echo responses
 
 2. **Concurrent test**:
    - Add metrics for TCP connection utilization
@@ -133,5 +139,14 @@ The current `wg-tcp-tunnel` client architecture is:
 
 ## Conclusion
 
-The high packet loss (60%+) with concurrent clients is expected given the current architecture. The system is designed for single-client or low-concurrency scenarios. For high-concurrency use cases, architectural changes are needed to support per-client TCP connections or connection pooling.
+~~The high packet loss (60%+) with concurrent clients is expected given the current architecture. The system is designed for single-client or low-concurrency scenarios. For high-concurrency use cases, architectural changes are needed to support per-client TCP connections or connection pooling.~~
+
+**UPDATE**: The architecture has been updated to support per-source TCP connections. Each unique UDP source address (WireGuard peer) now gets its own dedicated TCP connection with:
+- Independent send queue
+- Dedicated buffers (64KB send, 64KB receive)
+- Automatic cleanup of idle connections (120 second timeout)
+- Maximum of 100 concurrent connections
+- Full WireGuard/AmneziaWG compatibility maintained
+
+This should significantly reduce or eliminate packet loss for concurrent clients.
 

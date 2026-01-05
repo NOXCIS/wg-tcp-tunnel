@@ -36,7 +36,7 @@ usage() {
     echo "  -h, --host HOST      Target host (default: 127.0.0.1)"
     echo "  -p, --port PORT      UDP tunnel port (default: 51822)"
     echo "  -w, --ws-port PORT   WebSocket port (default: 51820)"
-    echo "  -m, --mode MODE      Test mode: all, tcp, websocket (default: all)"
+    echo "  -m, --mode MODE      Test mode: all, tcp, websocket, wireguard (default: all)"
     echo "  -q, --quick          Quick mode - skip long-running tests"
     echo "  --help               Show this help"
     echo ""
@@ -52,6 +52,7 @@ usage() {
     echo "  $0 --quick                   # Quick mode"
     echo "  $0 --mode tcp                # TCP tests only"
     echo "  $0 --mode websocket          # WebSocket tests only"
+    echo "  $0 --mode wireguard          # WireGuard live tests only"
     echo "  $0 -h server -p 51822        # Custom host and port"
 }
 
@@ -232,6 +233,35 @@ run_websocket_tests() {
     fi
 }
 
+# Run WireGuard live tests
+run_wireguard_tests() {
+    log_header "=== WireGuard Live Tests ==="
+    
+    # Check if WireGuard services are available
+    local wg_client_container="wg-tcp-tunnel-client-wg"
+    local wg_server_ip="10.0.0.1"
+    
+    # Check if docker is available and the container is running
+    if ! command -v docker &> /dev/null; then
+        log_warn "Docker not available, skipping WireGuard tests"
+        skip_test "WireGuard TCP" "Docker not available"
+        return 0
+    fi
+    
+    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q "${wg_client_container}"; then
+        log_warn "WireGuard client container not running"
+        log_warn "Start it with: docker-compose -f docker-compose.stress.yml --profile wireguard up -d"
+        skip_test "WireGuard TCP" "WireGuard services not running"
+        return 0
+    fi
+    
+    # Run WireGuard stress tests
+    run_test "WireGuard TCP" "${SCRIPT_DIR}/stress-test-wireguard.sh" "tcp" "${wg_client_container}" "${wg_server_ip}"
+    
+    # Note: WireGuard over WebSocket would require a separate set of containers
+    # with WEBSOCKET=true, which we could add as a future enhancement
+}
+
 # Make all test scripts executable
 chmod +x "${SCRIPT_DIR}"/*.sh 2>/dev/null || true
 chmod +x "${SCRIPT_DIR}"/*.py 2>/dev/null || true
@@ -248,9 +278,13 @@ case "${MODE}" in
     websocket|ws)
         run_websocket_tests
         ;;
+    wireguard|wg)
+        run_wireguard_tests
+        ;;
     all|*)
         run_tcp_tests
         run_websocket_tests
+        run_wireguard_tests
         ;;
 esac
 

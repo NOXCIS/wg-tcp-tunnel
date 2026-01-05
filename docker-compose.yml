@@ -42,6 +42,7 @@ services:
       - VERBOSE=1
       - TEST_MODE=true
       - TCP_KEEP_ALIVE=120
+      - MAX_QUEUE_SIZE=1000
     networks:
       - tunnel-network
     depends_on:
