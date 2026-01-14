@@ -1,0 +1,72 @@
+# Build stage
+FROM alpine:latest AS builder
+
+# Install build dependencies
+RUN apk add --no-cache \
+    cmake \
+    g++ \
+    make \
+    boost-dev \
+    boost-log \
+    boost-program_options \
+    openssl-dev \
+    linux-headers
+
+# Copy only source code needed for building wg-tcp-tunnel
+WORKDIR /app
+COPY CMakeLists.txt vcpkg.json ./
+COPY src/ ./src/
+COPY misc/ ./misc/
+
+# Build wg-tcp-tunnel
+RUN mkdir -p build && \
+    cd build && \
+    cmake .. \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DENABLE_TLS=ON \
+        -DENABLE_WEBSOCKET=ON \
+        -DENABLE_NGROK=OFF && \
+    cmake --build . && \
+    cmake --install . --prefix /usr/local && \
+    cd .. && \
+    rm -rf build
+
+# Runtime stage
+FROM alpine:latest
+
+# Install only runtime dependencies
+RUN apk add --no-cache \
+    wireguard-tools \
+    iperf3 \
+    netcat-openbsd \
+    bash \
+    iproute2 \
+    iputils \
+    tcpdump \
+    tshark \
+    python3 \
+    py3-pip \
+    bc \
+    boost-libs \
+    libstdc++ \
+    speedtest-cli
+
+# Copy AmneziaWG binaries
+COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
+
+# Copy built binary from builder stage
+COPY --from=builder /usr/local/bin/wg-tcp-tunnel /usr/local/bin/wg-tcp-tunnel
+
+# Create directories
+RUN mkdir -p /wg-keys /etc/wireguard /results /scripts/server /scripts/common
+
+# Copy scripts
+COPY docker/scripts/server/* /scripts/server/
+COPY docker/scripts/common/* /scripts/common/
+
+# Make scripts executable
+RUN chmod +x /scripts/server/*.sh /scripts/common/*.sh /scripts/common/*.py
+
+WORKDIR /
+
+CMD ["/scripts/server/entrypoint.sh"]

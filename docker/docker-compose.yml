@@ -1,0 +1,161 @@
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: wg-tcp-tunnel-server
+    hostname: server
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    networks:
+      test-network:
+        ipv4_address: 172.20.0.10
+    environment:
+      - WG_KEYS_DIR=/wg-keys
+      - MAX_CONNECTIONS=500
+    command: /scripts/server/entrypoint.sh
+
+  client-wg-no-tunnel:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.client
+    container_name: client-wg-no-tunnel
+    hostname: client-wg-no-tunnel
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    networks:
+      test-network:
+        ipv4_address: 172.20.0.11
+    depends_on:
+      - server
+    environment:
+      - WG_KEYS_DIR=/wg-keys
+    command: >
+      /scripts/client/entrypoint.sh
+      wg-no-tunnel
+      wg1
+      172.20.0.10:51820
+      10.1.0.2
+      10.1.0.1
+      51820
+      false
+
+  client-wg-tunnel:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.client
+    container_name: client-wg-tunnel
+    hostname: client-wg-tunnel
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    networks:
+      test-network:
+        ipv4_address: 172.20.0.12
+    depends_on:
+      - server
+    environment:
+      - WG_KEYS_DIR=/wg-keys
+      - MAX_CONNECTIONS=500
+    command: >
+      /scripts/client/entrypoint.sh
+      wg-tunnel
+      wg2
+      172.20.0.10:51821
+      10.2.0.2
+      10.2.0.1
+      51821
+      true
+      51822
+
+  client-awg-no-tunnel:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.client
+    container_name: client-awg-no-tunnel
+    hostname: client-awg-no-tunnel
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    networks:
+      test-network:
+        ipv4_address: 172.20.0.13
+    depends_on:
+      - server
+    environment:
+      - WG_KEYS_DIR=/wg-keys
+    command: >
+      /scripts/client/entrypoint.sh
+      awg-no-tunnel
+      awg1
+      172.20.0.10:51830
+      10.4.0.2
+      10.4.0.1
+      51830
+      false
+
+  client-awg-tunnel:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.client
+    container_name: client-awg-tunnel
+    hostname: client-awg-tunnel
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    networks:
+      test-network:
+        ipv4_address: 172.20.0.14
+    depends_on:
+      - server
+    environment:
+      - WG_KEYS_DIR=/wg-keys
+      - MAX_CONNECTIONS=500
+    command: >
+      /scripts/client/entrypoint.sh
+      awg-tunnel
+      awg2
+      172.20.0.10:51831
+      10.5.0.2
+      10.5.0.1
+      51831
+      true
+      51823
+
+volumes:
+  wg-keys:
+  results:
+
+networks:
+  test-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+          gateway: 172.20.0.1
